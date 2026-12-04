@@ -1,6 +1,19 @@
 use crate::app::{ConflictChoice, EditingSession, PromptState, SessionMode, UnsavedChoice};
 use crate::editor::render::{PopupRect, PopupView, PromptActionLabel, PromptVariant, TerminalSize};
 
+// ── Layout constants (all popup sizing, key-column width, etc.) ──────────────
+
+/// Minimum terminal width for a Full popup variant.
+const POPUP_WIDTH_FULL: u16 = 52;
+/// Minimum terminal width for a Compact popup variant.
+const POPUP_WIDTH_COMPACT: u16 = 30;
+/// Absolute minimum popup width (pre-clamp).
+const POPUP_WIDTH_MIN: u16 = 18;
+/// Minimum terminal height to prefer Full over Compact popup variant.
+const POPUP_HEIGHT_COMPACT: u16 = 8;
+/// Fixed-width key column in the help dialog (right-padded).
+const HELP_KEY_COL_WIDTH: usize = 14;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatusKind {
     Info,
@@ -159,13 +172,13 @@ fn build_help_popup(size: TerminalSize, session: &EditingSession) -> PopupView {
     let rows = build_help_rows();
     let mut variant = PromptVariant::Full;
 
-    // Build all data rows with fixed-width key column (14 chars right-padded)
+    // Build all data rows with fixed-width key column
     let all_rows: Vec<String> = rows
         .iter()
         .map(|r| {
             let klen = unicode_width::UnicodeWidthStr::width(r.key.as_str());
-            if klen < 14 {
-                format!("{}{}", r.key, " ".repeat(14 - klen)) + " " + &r.label
+            if klen < HELP_KEY_COL_WIDTH {
+                format!("{}{}", r.key, " ".repeat(HELP_KEY_COL_WIDTH - klen)) + " " + &r.label
             } else {
                 format!("{}{}", r.key, " ") + &r.label
             }
@@ -178,8 +191,8 @@ fn build_help_popup(size: TerminalSize, session: &EditingSession) -> PopupView {
     // Clamped to available space so it never overflows the terminal.
     let desired_height: usize = help_desired_height(size);
 
-    if size.height < 14 {
-        variant = if size.height < 8 { PromptVariant::Compact } else { PromptVariant::Full };
+    if size.height < POPUP_HEIGHT_COMPACT {
+        variant = PromptVariant::Compact;
     }
 
     // Available body slots + max scroll offset share one source of truth so the
@@ -202,9 +215,9 @@ fn build_help_popup(size: TerminalSize, session: &EditingSession) -> PopupView {
         actions: vec![], // no buttons for help dialog
         help_text: "↑/↓ Scroll · Enter/Esc Close".to_string(),
         rect: PopupRect {
-            x: size.width.saturating_sub(52.min(size.width)) / 2,
+            x: size.width.saturating_sub(POPUP_WIDTH_FULL.min(size.width)) / 2,
             y: (size.height - desired_height as u16).saturating_sub(1) / 2,
-            width: 52.min(size.width),
+            width: POPUP_WIDTH_FULL.min(size.width),
             height: desired_height as u16,
         },
         popup_rows,
@@ -213,7 +226,7 @@ fn build_help_popup(size: TerminalSize, session: &EditingSession) -> PopupView {
 
 
 fn popup_variant(size: TerminalSize) -> PromptVariant {
-    if size.width < 44 || size.height < 8 {
+    if size.width < POPUP_WIDTH_FULL || size.height < POPUP_HEIGHT_COMPACT {
         PromptVariant::Compact
     } else {
         PromptVariant::Full
@@ -250,10 +263,10 @@ pub fn help_max_offset(size: TerminalSize) -> usize {
 
 fn popup_rect(size: TerminalSize, variant: PromptVariant, has_message: bool) -> PopupRect {
     let desired_width = match variant {
-        PromptVariant::Full => size.width.min(52),
-        PromptVariant::Compact => size.width.min(30),
+        PromptVariant::Full => size.width.min(POPUP_WIDTH_FULL),
+        PromptVariant::Compact => size.width.min(POPUP_WIDTH_COMPACT),
     }
-    .max(18);
+    .max(POPUP_WIDTH_MIN);
     let desired_height = match (variant, has_message) {
         (PromptVariant::Full, true) => 7,
         (PromptVariant::Full, false) => 6,
