@@ -165,21 +165,43 @@ impl DocumentBuffer {
         Ok(snapshot_for_path(&self.path)? != self.disk_snapshot)
     }
 
-    /// Atomic file save: write to a temp file in the same directory, then
-    /// rename into place.  This prevents corruption if the process crashes
-    /// mid-write, because the old file remains intact until the rename.
+    /// Atomic file save: write to a unique temp file in the same directory,
+    /// fsync the data, then rename into place.  This prevents corruption if
+    /// the process crashes mid-write, because the old file remains intact
+    /// until the rename.  The PID-suffixed temp path avoids collisions when
+    /// multiple gobo instances edit the same file concurrently.
     fn write_to_disk(&mut self) -> Result<(), DocumentError> {
         let mut output = String::new();
         for chunk in self.text.chunks() {
             output.push_str(chunk);
         }
 
-        // Build a temp-path next to the target file in the same directory.
-        let temp_path = Self::temp_path(&self.path);
-        fs::write(&temp_path, &output).map_err(|source| DocumentError::Io {
+        // Build a temp-path next to the target file, unique per process.
+        let temp_path = Self::temp_path(&self.path, std::process::id());
+
+        // Write the content, then fsync to ensure data reaches stable storage
+        // before the rename. Without fsync, a system crash between write and
+        // rename could leave the temp file in an inconsistent state.
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temp_path)
+            .map_err(|source| DocumentError::Io {
+                path: temp_path.clone(),
+                source,
+            })?;
+
+        use std::io::Write;
+        file.write_all(output.as_bytes()).map_err(|source| DocumentError::Io {
             path: temp_path.clone(),
             source,
         })?;
+        file.sync_all().map_err(|source| DocumentError::Io {
+            path: temp_path.clone(),
+            source,
+        })?;
+        drop(file);
 
         // Rename is atomic on the same filesystem (POSIX renameat2 / mv). If it
         // fails, remove the temp file so repeated save attempts don't leave
@@ -199,11 +221,13 @@ impl DocumentBuffer {
         Ok(())
     }
 
-    /// Returns a temp-file path in the same directory as `canonical`. */
-    fn temp_path(canonical: &Path) -> PathBuf {
-        let mut tmp = canonical.as_os_str().to_owned();
-        tmp.push(".tmp");
-        PathBuf::from(tmp)
+    /// Returns a temp-file path in the same directory as `canonical`,
+    /// unique per process (PID-suffixed) to avoid collisions between
+    /// concurrent gobo instances editing the same file.
+    fn temp_path(canonical: &Path, pid: u32) -> PathBuf {
+        let stem = canonical.file_stem().and_then(|s| s.to_str()).unwrap_or("tmp");
+        let parent = canonical.parent().unwrap_or(Path::new("."));
+        parent.join(format!(".{}.{}.tmp", stem, pid))
     }
 }
 
